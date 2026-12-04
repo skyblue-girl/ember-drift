@@ -1,19 +1,53 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ember Drift</title>
+<title>Ember Drift — a space exploration game</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #05070f; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #04060d;
+    color: #eef1ff;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    height: 100%;
+    overflow: hidden;
+  }
+  #stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    gap: 10px;
+  }
+  canvas {
+    display: block;
+    background: #05070f;
+    border: 1px solid #232a40;
+    border-radius: 8px;
+    box-shadow: 0 0 60px rgba(60, 90, 180, 0.25);
+    cursor: crosshair;
+  }
+  #help {
+    font-size: 13px;
+    color: #9aa5c0;
+    text-align: center;
+    line-height: 1.5;
+  }
+  #help b { color: #dfe6f7; font-weight: 600; }
+  #mute-state { color: #ffd166; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Ember Drift: fly the survey ship SV Kestrel across the Ember Belt, scan planets, harvest cargo and sell it at Haven Station"></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<div id="stage">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="help">
+    <b>W</b> / <b>↑</b> thrust &nbsp;·&nbsp; <b>A</b> <b>D</b> steer &nbsp;·&nbsp; <b>S</b> brake &nbsp;·&nbsp; <b>E</b> scan / dock
+    &nbsp;·&nbsp; click a spot to fly there &nbsp;·&nbsp; <b>R</b> rescue (25 credits) &nbsp;·&nbsp; <b>P</b> pause &nbsp;·&nbsp; <b>M</b> mute (<span id="mute-state">sound on</span>)
+  </div>
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

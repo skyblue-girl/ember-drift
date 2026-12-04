@@ -1,93 +1,76 @@
-// Keyboard and pointer input. Held keys give thrust and steering;
-// one-shot presses (start, pause, scan, rescue, mute) are queued as
-// bit flags and taken once by the loop, so a press between two frames
-// is never lost and never counted twice. A mouse click during play is
-// a navigation target: the ship's autopilot flies there.
+// Ember Drift — keyboard and mouse input.
+// One job: turn key presses and clicks into a plain keys object and a
+// click-to-fly target the simulation can steer toward.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_SCAN = 4;
-export const ACTION_RESCUE = 8;
-export const ACTION_MUTE = 16;
-
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const THRUST = new Set(['ArrowUp', 'KeyW']);
-const BRAKE = new Set(['ArrowDown', 'KeyS']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-const SCAN = new Set(['KeyE']);
-const RESCUE = new Set(['KeyR']);
-const MUTE = new Set(['KeyM']);
-
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let thrust = false;
-  let brake = false;
-  let actions = 0;
-  let click = null;
-
-  window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (THRUST.has(event.code)) thrust = true;
-    else if (BRAKE.has(event.code)) brake = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else if (SCAN.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_SCAN;
-    } else if (RESCUE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_RESCUE;
-    } else if (MUTE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_MUTE;
-    } else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-    else if (THRUST.has(event.code)) thrust = false;
-    else if (BRAKE.has(event.code)) brake = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of
-  // everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-    thrust = false;
-    brake = false;
-  });
-  target.addEventListener('pointerdown', (event) => {
-    const rect = target.getBoundingClientRect();
-    click = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    actions |= ACTION_CONFIRM;
-  });
-
-  return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    turn() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
-    },
-    thrusting() {
-      return thrust;
-    },
-    braking() {
-      return brake;
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-    /** The last click in canvas CSS pixels, or null. */
-    takeClick() {
-      const taken = click;
-      click = null;
-      return taken;
-    },
+export function createInput(canvas) {
+  const keys = {
+    thrust: false,
+    left: false,
+    right: false,
+    brake: false,
+    target: null,
   };
+  const pressed = new Set();
+
+  const map = {
+    KeyW: 'thrust',
+    ArrowUp: 'thrust',
+    KeyA: 'left',
+    ArrowLeft: 'left',
+    KeyD: 'right',
+    ArrowRight: 'right',
+    KeyS: 'brake',
+    ArrowDown: 'brake',
+  };
+
+  function onKeyDown(e) {
+    if (e.repeat) return;
+    const action = map[e.code];
+    if (action) {
+      keys[action] = true;
+      e.preventDefault();
+    }
+    pressed.add(e.code);
+  }
+
+  function onKeyUp(e) {
+    const action = map[e.code];
+    if (action) keys[action] = false;
+  }
+
+  function onBlur() {
+    keys.thrust = false;
+    keys.left = false;
+    keys.right = false;
+    keys.brake = false;
+  }
+
+  // A click sets a fly-to point in canvas pixels; main.js converts it
+  // to world coordinates with the current camera.
+  function onClick(e) {
+    const rect = canvas.getBoundingClientRect();
+    keys.target = {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+      at: performance.now(),
+    };
+  }
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  canvas.addEventListener('click', onClick);
+
+  // True once for the frame after the key went down, then clears.
+  function wasPressed(code) {
+    if (!pressed.has(code)) return false;
+    pressed.delete(code);
+    return true;
+  }
+
+  function clearPressed() {
+    pressed.clear();
+  }
+
+  return { keys, wasPressed, clearPressed };
 }

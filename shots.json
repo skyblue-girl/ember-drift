@@ -1,1 +1,1 @@
-[{"name":"1-start.jpg","query":"?shot=start&seed=1"},{"name":"2-play.jpg","query":"?shot=play&seed=1"},{"name":"3-end.jpg","query":"?shot=end&seed=1"}]
+{"shots":[{"caption":"Title screen — SV Kestrel lifting off Haven Station, Solara and the asteroid belt ahead","file":"1-start.jpg"},{"caption":"Mid-survey — two worlds charted, cargo nodes glittering off Mirell, hold at 34","file":"2-play.jpg"},{"caption":"Survey complete — 4 worlds charted, 62 cargo hauled, 172 credits banked","file":"3-end.jpg"}]}

@@ -1,180 +1,136 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between five screens: title, play, paused, game over and survey complete.
-//
-// ?seed=N fixes the star map. ?shot=start|play|end (with &seed=N) stages that scene instead of
-// running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_COLLECT, EVENT_COMPLETE, EVENT_DOCK, EVENT_HIT, EVENT_OVER, EVENT_RESCUE, EVENT_SCAN } from './world.js';
-import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESCUE, ACTION_SCAN, createInput } from './input.js';
-import { createAudio } from './audio.js';
-import { createRenderer, SCREEN_COMPLETE, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+// Ember Drift — boot and the main loop.
+// One job: own the canvas, the screens and the tick; everything else
+// lives in world.js (state), render.js (drawing), input.js and audio.js.
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
-
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+import { WORLD, SHIP } from './config.js';
+import { createWorld, stepWorld, doScan, doDock, doRescue, nearestScannable, nearestDock } from './world.js';
+import { render } from './render.js';
+import { createInput } from './input.js';
+import { createSfx } from './audio.js';
+import { poseShot } from './shots.js';
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-const audio = createAudio();
+const ctx = canvas.getContext('2d');
+const world = createWorld();
+const input = createInput(canvas);
+const sfx = createSfx();
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+const shotParam = new URLSearchParams(window.location.search).get('shot');
+const shotMode = shotParam ? Number(shotParam) : 0;
+
+function resize() {
+  // Leave room for the help line under the canvas so the frame is never
+  // clipped top or bottom when the viewport is exactly 1280x720.
+  const scale = Math.min(window.innerWidth / 1280, (window.innerHeight - 56) / 720, 1.4);
+  canvas.width = Math.round(1280 * scale);
+  canvas.height = Math.round(720 * scale);
+  canvas.style.width = `${canvas.width}px`;
+  canvas.style.height = `${canvas.height}px`;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function camera() {
+  return {
+    x: Math.max(0, Math.min(WORLD.width - canvas.width, world.ship.x - canvas.width / 2)),
+    y: Math.max(0, Math.min(WORLD.height - canvas.height, world.ship.y - canvas.height / 2)),
+  };
+}
+
+// Steer the ship toward the clicked point: turn to face it, thrust while
+// the nose is roughly on target, and cut thrust when close.
+function autopilot(keys) {
+  const t = keys.target;
+  if (!t) return;
+  const cam = camera();
+  const wx = t.x + cam.x;
+  const wy = t.y + cam.y;
+  const dx = wx - world.ship.x;
+  const dy = wy - world.ship.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 46) {
+    keys.target = null;
+    keys.thrust = false;
+    return;
+  }
+  const want = Math.atan2(dy, dx);
+  let diff = want - world.ship.angle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  keys.left = diff < -0.08;
+  keys.right = diff > 0.08;
+  keys.thrust = Math.abs(diff) < 0.5 && world.ship.fuel > 0;
+}
+
+function handleActions() {
+  const keys = input.keys;
+  if (input.wasPressed('Enter')) {
+    if (world.screen === 'title' || world.screen === 'won') {
+      const fresh = createWorld();
+      Object.assign(world, fresh);
+      world.screen = 'playing';
+    } else if (world.screen === 'lost') {
+      const fresh = createWorld();
+      Object.assign(world, fresh);
+      world.screen = 'playing';
+    }
+  }
+  if (input.wasPressed('KeyP')) {
+    if (world.screen === 'playing') world.screen = 'paused';
+    else if (world.screen === 'paused') world.screen = 'playing';
+  }
+  if (input.wasPressed('KeyM')) {
+    const muted = sfx.toggleMute();
+    document.getElementById('mute-state').textContent = muted ? 'muted' : 'sound on';
+  }
+  if (world.screen !== 'playing') return;
+  if (input.wasPressed('KeyE')) {
+    if (nearestDock(world)) {
+      doDock(world);
+      sfx.dock();
+    } else if (nearestScannable(world)) {
+      doScan(world);
+      sfx.scan();
+    }
+  }
+  if (input.wasPressed('KeyR')) {
+    const stranded = world.ship.hull <= 0 || world.ship.fuel <= 0;
+    if (stranded || world.screen === 'lost') {
+      doRescue(world);
+      sfx.rescue();
+    }
   }
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
+let last = performance.now();
+let hullBefore = world.ship.hull;
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  handleActions();
+  if (world.screen === 'playing') {
+    autopilot(input.keys);
+    stepWorld(world, input.keys, dt);
+    if (world.ship.hull < hullBefore) sfx.hit();
+    hullBefore = world.ship.hull;
+    sfx.setThrust(world.ship.thrusting);
+    if (world.screen === 'won') sfx.win();
+  } else {
+    sfx.setThrust(false);
+    world.time += dt;
   }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  // One-shot presses, read once a frame and spent on the first step of that frame.
-  let queuedScan = false;
-  let queuedRescue = false;
-  let queuedClick = null;
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    audio.unlock();
-    world.reset();
-    accumulator = 0;
-    queuedScan = false;
-    queuedRescue = false;
-    queuedClick = null;
-    screen = SCREEN_PLAY;
-    announce('Playing. Chart 3 planets, collect 60 cargo, bank 150 credits.');
-  }
-
-  function endGame(failed) {
-    screen = failed ? SCREEN_OVER : SCREEN_COMPLETE;
-    if (world.state.credits > best) {
-      best = world.state.credits;
-      saveBest(best);
-    }
-    announce(failed
-      ? `Survey failed. ${world.state.credits} credits. Best ${best}.`
-      : `Survey complete! ${world.state.credits} credits. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_MUTE) {
-      announce(audio.toggleMute() ? 'Muted.' : 'Sound on.');
-    }
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER || screen === SCREEN_COMPLETE)) {
-      startGame();
-      return;
-    }
-    if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-    if (actions & ACTION_SCAN) queuedScan = true;
-    if (actions & ACTION_RESCUE) queuedRescue = true;
-    const click = input.takeClick();
-    if (click) queuedClick = renderer.screenToWorld(click.x, click.y);
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, { thrust: false, turn: 0, brake: false, scan: false, rescue: false, target: null });
-      return;
-    }
-    const events = world.step(STEP, {
-      thrust: input.thrusting(),
-      turn: input.turn(),
-      brake: input.braking(),
-      scan: queuedScan,
-      rescue: queuedRescue,
-      target: queuedClick,
-    });
-    queuedScan = false;
-    queuedRescue = false;
-    queuedClick = null;
-    if (events & EVENT_SCAN) audio.scan();
-    if (events & EVENT_COLLECT) audio.collect();
-    if (events & EVENT_HIT) {
-      audio.hit();
-      announce(`Hull hit. ${Math.round(world.state.ship.hull)} hull left.`);
-    }
-    if (events & EVENT_DOCK) audio.dock();
-    if (events & EVENT_RESCUE) announce('Rescue tug refuelled you: -25 credits.');
-    if (events & EVENT_COMPLETE) {
-      audio.complete();
-      endGame(false);
-    } else if (events & EVENT_OVER) {
-      audio.over();
-      endGame(true);
-    }
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
-    }
-    audio.setThrust(screen === SCREEN_PLAY && world.state.ship.thrusting);
-    renderer.draw(world.state, screen, best);
-  }
-
-  // Leaving the tab pauses a running game rather than letting the hull cook unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Ember Drift. Press Space or click to launch.');
+  render(ctx, world, canvas.width, canvas.height);
+  input.clearPressed();
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+if (shotMode >= 1 && shotMode <= 3) {
+  // Screenshot pose: set the scene once and paint a single still frame.
+  poseShot(world, shotMode);
+  world.time = 6.5;
+  render(ctx, world, canvas.width, canvas.height);
+  document.title = `Ember Drift — shot ${shotMode}`;
+} else {
+  requestAnimationFrame(frame);
+}
